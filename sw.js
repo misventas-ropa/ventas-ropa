@@ -1,13 +1,13 @@
 // Mis ventas de ropa: permite instalar la app y abrirla aunque no haya internet.
-const CACHE = 'mis-ventas-v2';
-const ARCHIVOS = ['./', './index.html', './manifest.webmanifest?v=2', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png'];
+const CACHE = 'ventas-ropa-v1';
+const ARCHIVOS = ['./', './index.html', './manifest.webmanifest?v=3', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ARCHIVOS)).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('mis-ventas-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => (k.startsWith('ventas-ropa-')||k.startsWith('mis-ventas-')) && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 
 // Primero intenta internet (para tener siempre la última versión); si no hay, usa lo guardado.
