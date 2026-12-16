@@ -306,19 +306,42 @@ function cargar(){
   if(raw){try{const o=JSON.parse(raw);D={productos:o.productos||[],clientas:o.clientas||[],pedidos:o.pedidos||[],ejemplo:!!o.ejemplo};return}catch(e){}}
   D=ejemplo();
 }
-let autoT=null;
 const syncOn=()=>!!ls.get(KT)&&ONLINE;
-function guardar(){
-  ls.set(K,JSON.stringify(D));
-  render();
-  if(syncOn()){ls.set(KP,'1');setSync('Guardando…');clearTimeout(autoT);autoT=setTimeout(()=>subir(),900)}
+function guardar(){ls.set(K,JSON.stringify(D));render()}
+
+/* ---------- cambios: cada celular manda solo lo que cambió ---------- */
+const KQ='ventasRopa.cola',KV='ventasRopa.ver';
+const cola=()=>{try{return JSON.parse(ls.get(KQ)||'[]')}catch(e){return[]}};
+const setCola=c=>ls.set(KQ,JSON.stringify(c));
+const copia=o=>JSON.parse(JSON.stringify(o));
+// aplica un cambio en este celular (mismas reglas que Google)
+function aplicar(op){
+  if(op.t==='up'){const L=D[op.h],i=L.findIndex(o=>o.id===op.obj.id),o=copia(op.obj);if(i>=0){if(op.h==='productos')o.talles=L[i].talles;L[i]=o}else L.push(o)}
+  else if(op.t==='del'){D[op.h]=D[op.h].filter(o=>o.id!==op.id)}
+  else if(op.t==='stock'){const p=prod(op.id);if(p){p.talles[op.talle]=Math.max(0,ent(p.talles[op.talle])+op.d);p.actualizado=hoy()}}
+  else if(op.t==='stockFijo'){const p=prod(op.id);if(p){p.talles={...op.talles};p.actualizado=hoy()}}
+  else if(op.t==='venta'){
+    if(D.pedidos.some(x=>x.id===op.obj.id))return;
+    const falta=[],tmp={};
+    op.obj.items.forEach(i=>{const p=prod(i.productoId);if(!p){falta.push(i.nombre);return}const t=tmp[p.id]||(tmp[p.id]={...p.talles});const q=ent(t[i.talle]);if(q<i.cant)falta.push(i.nombre+' talle '+i.talle);else t[i.talle]=q-i.cant});
+    if(falta.length)throw new Error('No alcanza el stock de '+falta.join(', '));
+    Object.entries(tmp).forEach(([id,t])=>{const p=prod(id);p.talles=t;p.actualizado=hoy()});D.pedidos.push(copia(op.obj));
+  }
+  else if(op.t==='cancelar'){const x=D.pedidos.find(o=>o.id===op.id);if(!x)return;(x.items||[]).forEach(i=>{const p=prod(i.productoId);if(p&&i.talle){p.talles[i.talle]=ent(p.talles[i.talle])+ent(i.cant);p.actualizado=hoy()}});D.pedidos=D.pedidos.filter(o=>o!==x)}
+}
+// hace los cambios acá y los manda a Google
+function hacer(ops){
+  const antes=snap();
+  try{ops.forEach(aplicar)}catch(e){D=JSON.parse(antes);throw e}
+  guardar();
+  if(syncOn()&&!D.ejemplo){setCola(cola().concat(ops));setSync('Guardando…');programar(120)}
 }
 const snap=()=>JSON.stringify(D);
 function setSync(t){$('#sync').textContent=t}
 
 /* ---------- toast / modal ---------- */
 let tT=null,undoSnap=null;
-function toast(msg,undo){$('#tMsg').textContent=msg;$('#toast').hidden=false;undoSnap=undo||null;$('#tUndo').hidden=!undo;clearTimeout(tT);tT=setTimeout(()=>{$('#toast').hidden=true;undoSnap=null},undo?7000:3500)}
+function toast(msg,undo){if(syncOn())undo=null;$('#tMsg').textContent=msg;$('#toast').hidden=false;undoSnap=undo||null;$('#tUndo').hidden=!undo;clearTimeout(tT);tT=setTimeout(()=>{$('#toast').hidden=true;undoSnap=null},undo?7000:3500)}
 $('#tUndo').addEventListener('click',()=>{if(undoSnap){D=JSON.parse(undoSnap);undoSnap=null;$('#toast').hidden=true;guardar();toast('Listo, se deshizo')}});
 let alCerrar=null;
 function abrir(titulo,html,onClose){$('#md').onclick=null;$('#md').innerHTML=`<div class="mh"><h2>${esc(titulo)}</h2><button data-cerrar>Cerrar</button></div>`+html;$('#ov').hidden=false;document.body.style.overflow='hidden';alCerrar=onClose||null;$('#md').scrollTop=0}
@@ -370,7 +393,7 @@ function verProd(id){
   <button class="pri big" data-act="venderProd" data-p="${esc(p.id)}" ${stockT(p)<=0?'disabled':''}>Vender esta prenda</button>
   <div class="box"><h3>Compartir en grupos</h3><div class="acts"><button class="wa" data-act="pubUno" data-p="${esc(p.id)}">Texto para WhatsApp / Facebook</button><button data-act="imagen" data-p="${esc(p.id)}">Imagen con precio y talles</button></div></div>
   <div class="acts"><button data-act="editProd" data-p="${esc(p.id)}">Editar</button><button class="dan" data-act="borrarProd" data-p="${esc(p.id)}">Eliminar</button></div>`);
-  $('#md').querySelectorAll('[data-st]').forEach(b=>b.addEventListener('click',()=>{const t=b.dataset.t;p.talles[t]=Math.max(0,ent(p.talles[t])+ +b.dataset.st);p.actualizado=hoy();guardar();b.parentNode.querySelector('output').textContent=p.talles[t]}));
+  $('#md').querySelectorAll('[data-st]').forEach(b=>b.addEventListener('click',()=>{const t=b.dataset.t;hacer([{t:'stock',id:p.id,talle:t,d:+b.dataset.st}]);const q=prod(p.id);b.parentNode.querySelector('output').textContent=q?ent(q.talles[t]):0}));
 }
 
 function formProd(id){
@@ -391,11 +414,12 @@ function formProd(id){
   $('#fP').addEventListener('submit',e=>{e.preventDefault();
     const nombre=$('#fpNom').value.trim(),precio=num($('#fpPre').value);
     if(!nombre)return toast('Falta el nombre');if(!(precio>0))return toast('Falta el precio');if(!Object.keys(tal).length)return toast('Elegí al menos un talle');
-    const antes=snap();let x=id?prod(id):null;
-    if(!x){x={id:uid('p'),fotoId:''};D.productos.push(x)}
-    Object.assign(x,{nombre,precio,talles:{...tal},nota:$('#fpNota').value.trim(),actualizado:hoy()});
-    if(nuevaFoto){const fid=uid('f');fotoSet(fid,nuevaFoto);x.fotoId=fid;pendFoto(fid)}
-    cerrar();guardar();toast(id?'Prenda guardada ✓':'Prenda agregada al catálogo ✓',antes);
+    const antes=snap(),x=id?prod(id):null;
+    const obj={...(x?copia(x):{id:uid('p'),fotoId:''}),nombre,precio,talles:{...tal},nota:$('#fpNota').value.trim(),actualizado:hoy()};
+    if(nuevaFoto){const fid=uid('f');fotoSet(fid,nuevaFoto);obj.fotoId=fid;pendFoto(fid)}
+    const ops=[{t:'up',h:'productos',obj}];
+    if(x&&tallesTxt(x.talles)!==tallesTxt(tal))ops.push({t:'stockFijo',id:obj.id,talles:{...tal}});
+    cerrar();hacer(ops);toast(id?'Prenda guardada ✓':'Prenda agregada al catálogo ✓',antes);
   });
 }
 
@@ -468,7 +492,7 @@ function pagoPed(id){
   const x=D.pedidos.find(o=>o.id===id);
   abrir('Anotar pago',`<p style="margin:0">Debe <b>${pesos(debe(x))}</b> de ${pesos(x.total)}</p><div><label class="l" for="apM">¿Cuánto pagó?</label><input id="apM" type="number" inputmode="decimal" min="0" step="any" value="${debe(x)}"></div><div class="acts"><button class="pri big" id="apOk">Guardar pago</button></div>`);
   $('#apM').select();
-  $('#apOk').addEventListener('click',()=>{const m=Math.min(num($('#apM').value),debe(x));if(!(m>0))return toast('Poné cuánto pagó');const antes=snap();x.pagos.push({fecha:ahora(),monto:m});cerrar();guardar();toast(debe(x)>0?`Pago anotado ✓ Resta ${pesos(debe(x))}`:'¡Pagó todo! ✓',antes)});
+  $('#apOk').addEventListener('click',()=>{const m=Math.min(num($('#apM').value),debe(x));if(!(m>0))return toast('Poné cuánto pagó');const antes=snap(),y=copia(D.pedidos.find(o=>o.id===id)||x);y.pagos.push({fecha:ahora(),monto:m});cerrar();hacer([{t:'up',h:'pedidos',obj:y}]);toast(debe(y)>0?`Pago anotado ✓ Resta ${pesos(debe(y))}`:'¡Pagó todo! ✓',antes)});
 }
 function masPed(id){
   const x=D.pedidos.find(o=>o.id===id),c=cli(x.clientaId)||{nombre:''};
@@ -476,10 +500,10 @@ function masPed(id){
   <div class="acts">${x.entrega==='Entregado'?'<button data-x="noEnt">Marcar como «para entregar»</button>':''}${c.id?'<button data-x="cli">Ver ficha de la clienta</button>':''}</div>
   <button class="dan" data-x="cancelar">Cancelar pedido (vuelve al stock)</button>`);
   $('#md').onclick=async e=>{const b=e.target.closest('[data-x]');if(!b)return;const a=b.dataset.x;
-    if(a==='noEnt'){const antes=snap();x.entrega='Para entregar';cerrar();guardar();toast('Listo',antes)}
+    if(a==='noEnt'){const antes=snap(),y=copia(x);y.entrega='Para entregar';cerrar();hacer([{t:'up',h:'pedidos',obj:y}]);toast('Listo',antes)}
     else if(a==='cli'){cerrar();verCli(c.id)}
     else if(a==='cancelar'){cerrar();if(!await preguntar('¿Cancelar este pedido?','Sí, cancelar',true,`${detalle(x)} — ${pesos(x.total)}. Las prendas vuelven al stock.`))return;
-      const antes=snap();(x.items||[]).forEach(i=>{const p=prod(i.productoId);if(p&&i.talle){p.talles[i.talle]=ent(p.talles[i.talle])+ent(i.cant);p.actualizado=hoy()}});D.pedidos=D.pedidos.filter(o=>o!==x);guardar();toast('Pedido cancelado. Volvió al stock ✓',antes)}
+      const antes=snap();hacer([{t:'cancelar',id:x.id}]);toast('Pedido cancelado. Volvió al stock ✓',antes)}
   };
 }
 
@@ -540,14 +564,14 @@ function guardarPedido(st){
   const total=r2(st.items.reduce((a,i)=>a+i.precio*i.cant,0));
   let pago=st.pago==='todo'?total:st.pago==='senia'?num(st.senia):0;
   if(st.pago==='senia'&&!(pago>0&&pago<total))return toast('Poné cuánto dejó de seña (menos que el total)');
-  const antes=snap();
+  const antes=snap(),ops=[];
   let cid=st.cid;
-  if(!cid){const n=st.cliNueva;cid=uid('c');D.clientas.push({id:cid,nombre:n.nombre.trim(),telefono:n.telefono.trim(),origen:n.origen||'',grupo:n.grupo.trim(),nota:'',creado:ahora()})}
-  const agotados=[];
-  st.items.forEach(i=>{const p=prod(i.productoId);p.talles[i.talle]=ent(p.talles[i.talle])-i.cant;p.actualizado=hoy();if(p.talles[i.talle]<=0)agotados.push(i.nombre+' talle '+i.talle)});
+  if(!cid){const n=st.cliNueva;cid=uid('c');ops.push({t:'up',h:'clientas',obj:{id:cid,nombre:n.nombre.trim(),telefono:n.telefono.trim(),origen:n.origen||'',grupo:n.grupo.trim(),nota:'',creado:ahora()}})}
   const x={id:uid('o'),fecha:ahora(),clientaId:cid,items:st.items.map(i=>({...i})),total,pagos:pago>0?[{fecha:ahora(),monto:pago}]:[],entrega:st.entrega,nota:st.nota.trim()};
-  D.pedidos.push(x);
-  alCerrar=null;cerrar();guardar();ir('pedidos');filtroPed('activos');
+  ops.push({t:'venta',obj:x});
+  try{hacer(ops)}catch(e){return toast(e.message)}
+  const agotados=[...new Set(st.items.filter(i=>{const p=prod(i.productoId);return p&&ent(p.talles[i.talle])<=0}).map(i=>i.nombre+' talle '+i.talle))];
+  alCerrar=null;cerrar();ir('pedidos');filtroPed('activos');
   if(agotados.length)abrir('¡Se terminó el stock!',`<p style="margin:0;">Ya no te queda:</p><ul style="margin:0;font-weight:700">${agotados.map(a=>`<li>${esc(a)}</li>`).join('')}</ul><div class="acts"><button data-cerrar>Entendido</button><button class="wa" id="avWa">Mandar confirmación</button></div>`);
   else{toast('Pedido guardado ✓',antes);setTimeout(()=>waPed(x.id),250)}
   const b=$('#avWa');if(b)b.addEventListener('click',()=>{cerrar();waPed(x.id)});
@@ -587,7 +611,7 @@ function verCli(id){
   $('#md').onclick=async e=>{const b=e.target.closest('[data-x]');if(!b)return;const a=b.dataset.x;
     if(a==='ped'){cerrar();nuevoPedido({cid:id})}
     else if(a==='edit')formCli(id);
-    else if(a==='borrar'){cerrar();if(!await preguntar(`¿Borrar a ${c.nombre}?`,'Sí, borrar',true,ps.length?'Sus pedidos quedan guardados sin nombre.':''))return;const antes=snap();D.clientas=D.clientas.filter(x=>x!==c);guardar();toast('Clienta borrada',antes)}};
+    else if(a==='borrar'){cerrar();if(!await preguntar(`¿Borrar a ${c.nombre}?`,'Sí, borrar',true,ps.length?'Sus pedidos quedan guardados sin nombre.':''))return;const antes=snap();hacer([{t:'del',h:'clientas',id:c.id}]);toast('Clienta borrada',antes)}};
 }
 function formCli(id){
   const c=id?cli(id):{nombre:'',telefono:'',origen:'Grupo de WhatsApp',grupo:'',nota:''};
@@ -598,8 +622,8 @@ function formCli(id){
   <div><label class="l" for="fcG">Nombre del grupo (opcional)</label><input id="fcG" value="${esc(c.grupo)}" placeholder="Ej: Ventas San José"></div>
   <div><label class="l" for="fcO2">Nota (opcional)</label><input id="fcO2" value="${esc(c.nota)}" placeholder="Ej: le gusta con aro, paga a fin de mes"></div>
   <button class="pri big">Guardar</button></form>`);
-  $('#fC').addEventListener('submit',e=>{e.preventDefault();const n=$('#fcN').value.trim();if(!n)return toast('Falta el nombre');const antes=snap();let x=id?cli(id):null;if(!x){x={id:uid('c'),creado:ahora()};D.clientas.push(x)}
-    const o=document.querySelector('input[name=fcO]:checked');Object.assign(x,{nombre:n,telefono:$('#fcT').value.trim(),origen:o?o.value:'',grupo:$('#fcG').value.trim(),nota:$('#fcO2').value.trim()});cerrar();guardar();toast('Clienta guardada ✓',antes)});
+  $('#fC').addEventListener('submit',e=>{e.preventDefault();const n=$('#fcN').value.trim();if(!n)return toast('Falta el nombre');const antes=snap(),x=id?cli(id):null,o=document.querySelector('input[name=fcO]:checked');
+    const obj={...(x?copia(x):{id:uid('c'),creado:ahora()}),nombre:n,telefono:$('#fcT').value.trim(),origen:o?o.value:'',grupo:$('#fcG').value.trim(),nota:$('#fcO2').value.trim()};cerrar();hacer([{t:'up',h:'clientas',obj}]);toast('Clienta guardada ✓',antes)});
 }
 
 /* ---------- acciones generales ---------- */
@@ -608,7 +632,7 @@ document.addEventListener('click',async e=>{
   const a=b.dataset.act,pid=b.dataset.p,oid=b.dataset.o;
   if(a==='nuevoProd')formProd();
   else if(a==='editProd')formProd(pid);
-  else if(a==='borrarProd'){const p=prod(pid);cerrar();if(!await preguntar(`¿Eliminar «${p.nombre}» del catálogo?`,'Sí, eliminar',true,'Los pedidos que ya hiciste quedan guardados.'))return;const antes=snap();D.productos=D.productos.filter(x=>x!==p);pubSel.delete(pid);guardar();toast('Prenda eliminada',antes)}
+  else if(a==='borrarProd'){const p=prod(pid);cerrar();if(!await preguntar(`¿Eliminar «${p.nombre}» del catálogo?`,'Sí, eliminar',true,'Los pedidos que ya hiciste quedan guardados.'))return;const antes=snap();hacer([{t:'del',h:'productos',id:p.id}]);pubSel.delete(pid);toast('Prenda eliminada',antes)}
   else if(a==='venderProd'){const p=prod(pid);const t=disp(p);cerrar();nuevoPedido(t.length===1?{item:{productoId:p.id,nombre:p.nombre,talle:t[0],cant:1,precio:num(p.precio)}}:null);if(t.length!==1)toast('Elegí la clienta y tocá «+ Agregar prenda»')}
   else if(a==='pubUno'){cerrar();modalPub([pid])}
   else if(a==='imagen'){const back=$('#pubTxt')?ultimoPub:null;imagenProd(pid,back?()=>modalPub(back):null)}
@@ -619,7 +643,7 @@ document.addEventListener('click',async e=>{
   else if(a==='nuevoPed')nuevoPedido();
   else if(a==='waPed')waPed(oid);
   else if(a==='pagoPed')pagoPed(oid);
-  else if(a==='entregar'){const x=D.pedidos.find(o=>o.id===oid);const antes=snap();x.entrega='Entregado';guardar();toast(debe(x)>0?`Entregado ✓ Todavía debe ${pesos(debe(x))}`:'Entregado ✓',antes)}
+  else if(a==='entregar'){const x=copia(D.pedidos.find(o=>o.id===oid));const antes=snap();x.entrega='Entregado';hacer([{t:'up',h:'pedidos',obj:x}]);toast(debe(x)>0?`Entregado ✓ Todavía debe ${pesos(debe(x))}`:'Entregado ✓',antes)}
   else if(a==='masPed')masPed(oid);
   else if(a==='nuevaCli')formCli();
   else if(a==='verEntregar'){ir('pedidos');filtroPed('entregar')}
@@ -627,7 +651,7 @@ document.addEventListener('click',async e=>{
   else if(a==='verMes'){ir('pedidos');filtroPed('todos')}
   else if(a==='borrarEj'){if(!await preguntar('¿Borrar los datos de ejemplo?','Sí, borrar',true,'Vas a empezar con el catálogo, los pedidos y las clientas vacíos.'))return;D={productos:[],clientas:[],pedidos:[],ejemplo:false};guardar();ir('catalogo');formProd()}
   else if(a==='ajustes')ajustes();
-  else if(a==='sincronizar'){cerrar();await subir(true)}
+  else if(a==='sincronizar'){cerrar();await sincronizar(true)}
   else if(a==='traer')traer();
   else if(a==='copiarResp')copiar(JSON.stringify(D),'Respaldo copiado ✓');
   else if(a==='conectar'||a==='salir'||a==='clave')accionSesion(a);
@@ -689,29 +713,70 @@ async function bajarFotos(){
   for(let i=0;i<faltan.length;i+=15){const j=await api('fotos',undefined,{ids:faltan.slice(i,i+15)});Object.entries(j.fotos||{}).forEach(([k,v])=>fotoSet(k,v))}
   if(faltan.length)render();
 }
-let subiendo=false,otraVez=false;
-async function subir(manual){
-  if(!syncOn()){if(manual)toast('Primero iniciá sesión (Ajustes)');return}
-  if(subiendo){otraVez=true;return}
-  subiendo=true;setSync('Guardando…');
-  try{await subirFotos();const jg=await api('guardar',tablas());if(jg.hoja)ls.set('ventasRopa.hoja',jg.hoja);ls.set(KP,'0');const t=new Date().toLocaleTimeString('es-UY',{hour:'2-digit',minute:'2-digit'});ls.set(KS,t);setSync('✓ Todo guardado · '+t);if(manual)toast('Todo guardado ✓')}
-  catch(e){setSync('⚠ Sin conexión: se guarda solo cuando vuelva internet.');if(manual)toast(e.message)}
-  subiendo=false;
-  if(otraVez){otraVez=false;subir()}
+const filaProd=p=>({id:p.id,nombre:p.nombre,precio:num(p.precio),talles:tallesTxt(p.talles),stock:stockT(p),fotoId:p.fotoId||'',nota:p.nota||'',actualizado:p.actualizado||''});
+const filaCli=c=>({id:c.id,nombre:c.nombre,telefono:c.telefono||'',origen:c.origen||'',grupo:c.grupo||'',nota:c.nota||'',creado:c.creado||''});
+const filaPed=x=>{const c=cli(x.clientaId)||{};return {id:x.id,fecha:x.fecha,clientaId:x.clientaId||'',clienta:c.nombre||'',telefono:c.telefono||'',detalle:detalle(x),total:num(x.total),pagado:pagado(x),debe:debe(x),entrega:x.entrega,items:JSON.stringify(x.items||[]),pagos:JSON.stringify(x.pagos||[]),nota:x.nota||''}};
+const HOJA={productos:'Productos',clientas:'Clientas',pedidos:'Pedidos'},FILA={productos:filaProd,clientas:filaCli,pedidos:filaPed};
+function aGoogle(op){
+  if(op.t==='up')return {t:'up',h:HOJA[op.h],row:FILA[op.h](op.obj)};
+  if(op.t==='del')return {t:'del',h:HOJA[op.h],id:op.id};
+  if(op.t==='stockFijo')return {t:'stockFijo',id:op.id,talles:tallesTxt(op.talles)};
+  if(op.t==='venta')return {t:'venta',row:filaPed(op.obj)};
+  return op;
+}
+// pone en este celular lo que tiene Google, más los cambios que todavía no llegaron
+function recibir(t,ver){
+  const viejo=JSON.stringify(D);
+  D=desdeTablas(t||{});
+  cola().forEach(op=>{try{aplicar(op)}catch(e){}});
+  if(ver!=null)ls.set(KV,String(ver));
+  ls.set(K,JSON.stringify(D));
+  if(JSON.stringify(D)!==viejo)render();
+  bajarFotos().catch(()=>{});
+}
+function marcarGuardado(){const t=new Date().toLocaleTimeString('es-UY',{hour:'2-digit',minute:'2-digit'});ls.set(KS,t);setSync('✓ Todo guardado · '+t)}
+function avisoFalla(f){
+  if(f.op&&f.op.t==='venta'){const c=cli(f.op.obj.clientaId);
+    abrir('No se pudo guardar el pedido',`<p>El pedido${c?' de <b>'+esc(c.nombre)+'</b>':''} (${esc(detalle(f.op.obj))}) <b>no se guardó</b>: mientras tanto se vendió desde otro celular.</p><p class="er">${esc(f.error)}</p><p class="muted">El stock ya está actualizado. Fijate si le podés ofrecer otro talle.</p><div class="acts"><button class="pri" data-cerrar>Entendido</button></div>`)}
+  else toast('No se pudo guardar un cambio: '+f.error);
+}
+let enVuelo=false,otra=false,syncT=null;
+function programar(ms){clearTimeout(syncT);syncT=setTimeout(sincronizar,ms)}
+async function sincronizar(manual){
+  if(!syncOn()){if(manual===true)toast('Primero entrá con tu usuario');return}
+  if(enVuelo){otra=true;return}
+  enVuelo=true;
+  const enviadas=cola();
+  try{
+    if(enviadas.length)setSync('Guardando…');
+    await subirFotos();
+    const j=await api('sync',undefined,{ops:enviadas.map(aGoogle)});
+    const fallas=(j.res||[]).filter(r=>!r.ok).map(r=>({op:enviadas[r.n],error:r.error}));
+    setCola(cola().slice(enviadas.length));
+    recibir(j.data,j.ver);
+    marcarGuardado();
+    if(manual===true)toast('Todo guardado ✓');
+    fallas.forEach(avisoFalla);
+  }catch(e){if(enviadas.length)setSync('⚠ Sin internet: se guarda solo cuando vuelva.');if(manual===true)toast(e.message)}
+  enVuelo=false;
+  if(otra){otra=false;programar(200)}
 }
 async function traer(){
   if(!await preguntar('¿Recuperar los datos desde la planilla?','Sí, recuperar',false,'Lo que hay en este celular se reemplaza por lo que está guardado en Google.'))return;
-  try{const j=await api('leer');D=desdeTablas(j.data||{});ls.set(K,JSON.stringify(D));ls.set(KP,'0');render();await bajarFotos();toast('Datos traídos de Sheets ✓')}catch(e){toast(e.message)}
+  try{setCola([]);const j=await api('leer');recibir(j.data,j.ver);toast('Datos traídos de Google ✓')}catch(e){toast(e.message)}
 }
 async function sincronizarInicio(){
   setSync('Cargando tus datos…');
   api('ping').then(j=>{if(j.hoja)ls.set('ventasRopa.hoja',j.hoja)}).catch(()=>{});
   try{
-    if(ls.get(KP)==='1'&&!D.ejemplo){await subir();await bajarFotos();return}
+    // datos de la versión anterior que habían quedado sin subir
+    if(ls.get(KP)==='1'&&!D.ejemplo&&!cola().length){setCola([...D.clientas.map(c=>({t:'up',h:'clientas',obj:c})),...D.productos.map(p=>({t:'up',h:'productos',obj:p})),...D.pedidos.map(x=>({t:'up',h:'pedidos',obj:x}))])}
+    ls.set(KP,'0');
+    if(cola().length){await sincronizar();return}
     const j=await api('leer');const t=j.data||{};
-    if((t.Productos||[]).length||(t.Pedidos||[]).length||(t.Clientas||[]).length){D=desdeTablas(t);ls.set(K,JSON.stringify(D));ls.set(KP,'0');render();setSync('✓ Todo guardado');await bajarFotos()}
-    else if(!D.ejemplo&&(D.productos.length||D.pedidos.length||D.clientas.length))await subir();
-    else{if(D.ejemplo){D={productos:[],clientas:[],pedidos:[],ejemplo:false};ls.set(K,JSON.stringify(D));render()}setSync('✓ Todo guardado')}
+    const hay=(t.Productos||[]).length||(t.Pedidos||[]).length||(t.Clientas||[]).length;
+    if(!hay&&!D.ejemplo&&(D.productos.length||D.pedidos.length||D.clientas.length)){setCola([...D.clientas.map(c=>({t:'up',h:'clientas',obj:c})),...D.productos.map(p=>({t:'up',h:'productos',obj:p})),...D.pedidos.map(x=>({t:'up',h:'pedidos',obj:x}))]);await sincronizar();return}
+    recibir(t,j.ver);marcarGuardado();
   }catch(e){setSync('⚠ '+e.message)}
 }
 
@@ -782,19 +847,18 @@ async function accionSesion(a){
   }
 }
 
-/* ---------- actualización automática ---------- */
-let refrescando=false;
-async function refrescar(){
-  if(!ONLINE||!ls.get(KT)||refrescando||subiendo||!$('#ov').hidden||ls.get(KP)==='1'||document.hidden)return;
-  refrescando=true;
-  try{const j=await api('leer');const t=j.data||{};
-    if(!$('#ov').hidden||ls.get(KP)==='1'){refrescando=false;return}
-    if((t.Productos||[]).length||(t.Pedidos||[]).length||(t.Clientas||[]).length){const n=desdeTablas(t);if(JSON.stringify(n)!==JSON.stringify(D)){D=n;ls.set(K,JSON.stringify(D));render();await bajarFotos()}}
-  }catch(e){}
-  refrescando=false;
+/* ---------- actualización automática (casi en tiempo real) ---------- */
+let revisando=false;
+async function revisar(){
+  if(!syncOn()||document.hidden||enVuelo||revisando)return;
+  if(cola().length){sincronizar();return}
+  revisando=true;
+  try{const j=await api('ver');if(String(j.ver)!==String(ls.get(KV))&&!cola().length&&!enVuelo){const r=await api('leer');if(!cola().length&&!enVuelo)recibir(r.data,r.ver)}}catch(e){}
+  revisando=false;
 }
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(ls.get(KP)==='1')subir();else refrescar()}});
-setInterval(()=>{if(ls.get(KP)==='1')subir();else refrescar()},120000);
+setInterval(revisar,6000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)revisar()});
+window.addEventListener('online',()=>sincronizar());
 
 /* ---------- inicio ---------- */
 if('serviceWorker' in navigator&&location.protocol==='https:'&&!GAS&&/github\.io$/.test(location.hostname)){try{navigator.serviceWorker.register('sw.js')}catch(e){}}
